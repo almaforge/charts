@@ -1,0 +1,22 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if include "almaforge.etcdEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "almaforge.fullname" . }}-etcd
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.etcdLabels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "almaforge.etcdSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: client
+      port: 2379
+    - name: peer
+      port: 2380
+{{- end }}

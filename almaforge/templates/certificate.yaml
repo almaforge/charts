@@ -1,0 +1,24 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- $host := include "almaforge.advertiseHost" . -}}
+{{- if and .Values.integrations.certManager.external.issuerName (not .Values.tls.secretName) (not $host) -}}
+{{- fail "integrations.certManager.external.issuerName requires env.ALMA_ADVERTISE to be set" -}}
+{{- end -}}
+{{- if and .Values.integrations.certManager.external.issuerName $host (not .Values.tls.secretName) }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "almaforge.fullname" . }}-tls
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "almaforge.fullname" . }}-tls
+  dnsNames:
+    - {{ $host | quote }}
+    - {{ printf "*.%s" $host | quote }}
+  issuerRef:
+    name: {{ .Values.integrations.certManager.external.issuerName | quote }}
+    kind: {{ .Values.integrations.certManager.external.issuerKind | default "ClusterIssuer" | quote }}
+{{- end }}

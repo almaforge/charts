@@ -1,0 +1,286 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- $replicas := int (include "almaforge.replicaCount" .) -}}
+{{- if and (not (include "almaforge.etcdEnabled" .)) (not (include "almaforge.hasStateStorageConfig" .)) -}}
+{{- fail "HA mode requires bundled etcd or a StorageConfig named 'state' under configs" -}}
+{{- end -}}
+{{- if and (not (include "almaforge.advertiseHost" .)) (not (include "almaforge.hasClusterName" .)) (empty .Values.envFrom) -}}
+{{- fail "env.ALMA_ADVERTISE is required (ClusterName is immutable once initialized; e.g. --set env.ALMA_ADVERTISE=almaforge.example.com)" -}}
+{{- end -}}
+{{- if and .Values.env.ALMA_ADVERTISE (or (contains "://" .Values.env.ALMA_ADVERTISE) (contains "/" .Values.env.ALMA_ADVERTISE)) -}}
+{{- fail "env.ALMA_ADVERTISE must be a host or host:port without a URL scheme or path (e.g. almaforge.example.com)" -}}
+{{- end -}}
+{{- if hasKey .Values.env "ALMA_LISTEN" -}}
+{{- fail "env.ALMA_LISTEN is managed by the chart (pod listens on 8443); use env.ALMA_ADVERTISE for the external address" -}}
+{{- end -}}
+{{- if hasKey .Values.env "ALMA_DIAG_LISTEN" -}}
+{{- fail "env.ALMA_DIAG_LISTEN is managed by the chart (pod listens on 3000)" -}}
+{{- end -}}
+{{- if hasKey .Values.env "ALMA_METRICS_LISTEN" -}}
+{{- fail "env.ALMA_METRICS_LISTEN is managed by the chart (pod listens on 3081)" -}}
+{{- end -}}
+{{- if or (and .Values.tls.cert (not .Values.tls.key)) (and .Values.tls.key (not .Values.tls.cert)) -}}
+{{- fail "tls.cert and tls.key must both be set together" -}}
+{{- end -}}
+{{- if and .Values.integrations.certManager.external.issuerName (or .Values.tls.cert .Values.tls.key) -}}
+{{- fail "cannot set both integrations.certManager.external.issuerName and tls.cert/tls.key" -}}
+{{- end }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "almaforge.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "almaforge.fullname" . | quote }}
+  replicas: {{ $replicas }}
+  podManagementPolicy: {{ .Values.podManagementPolicy | default "Parallel" }}
+  selector:
+    matchLabels:
+      {{- include "almaforge.serverSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "almaforge.podLabels" . | nindent 8 }}
+      annotations:
+        {{- $podAnns := dict "checksum/config" (dict "configs" .Values.configs "etcd" .Values.integrations.etcd "etcdEnabled" (include "almaforge.etcdEnabled" .) "s3shim" .Values.integrations.s3shim "s3shimEnabled" (include "almaforge.s3shimEnabled" .) "certManager" .Values.integrations.certManager.internal "advertise" .Values.env.ALMA_ADVERTISE "prometheus" .Values.integrations.prometheus | toJson | sha256sum) }}
+        {{- if .Values.integrations.prometheus.podAnnotations }}
+        {{- $_ := set $podAnns "prometheus.io/scrape" "true" }}
+        {{- $_ := set $podAnns "prometheus.io/port" "3081" }}
+        {{- $_ := set $podAnns "prometheus.io/path" "/metrics" }}
+        {{- end }}
+        {{- merge $podAnns .Values.podAnnotations | toYaml | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "almaforge.serviceAccountName" . | quote }}
+      automountServiceAccountToken: true
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: {{ .Values.podSecurityContext.runAsNonRoot }}
+        {{- if ne .Values.podSecurityContext.runAsUser nil }}
+        runAsUser: {{ .Values.podSecurityContext.runAsUser }}
+        {{- end }}
+        {{- if ne .Values.podSecurityContext.runAsGroup nil }}
+        runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
+        {{- end }}
+        {{- if ne .Values.podSecurityContext.fsGroup nil }}
+        fsGroup: {{ .Values.podSecurityContext.fsGroup }}
+        {{- end }}
+        {{- with .Values.podSecurityContext.fsGroupChangePolicy }}
+        fsGroupChangePolicy: {{ . }}
+        {{- end }}
+        {{- with .Values.podSecurityContext.seccompProfile }}
+        seccompProfile:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if include "almaforge.etcdEnabled" . }}
+      # etcd is addressed by per-pod DNS from its headless Service, and
+      # those records are not published the instant the pods are created.
+      # almad gives its state backend a bounded window and then exits, so
+      # without this wait a fresh install reports a restart on every server
+      # pod. Waiting here makes the dependency visible as Init rather than
+      # as a crash loop.
+      initContainers:
+        - name: wait-for-etcd
+          image: {{ printf "%s:%s" .Values.integrations.etcd.image.repository .Values.integrations.etcd.image.tag | quote }}
+          imagePullPolicy: {{ .Values.integrations.etcd.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until etcdctl --endpoints="$ENDPOINTS" $TLS_FLAGS endpoint health; do
+                echo "waiting for etcd"
+                sleep 2
+              done
+          env:
+            - name: ENDPOINTS
+              value: {{ include "almaforge.etcdClientEndpoints" . | quote }}
+            - name: TLS_FLAGS
+              {{- if include "almaforge.etcdTLSEnabled" . }}
+              value: "--cacert=/etc/etcd/tls/ca.crt --cert=/etc/etcd/tls/tls.crt --key=/etc/etcd/tls/tls.key"
+              {{- else }}
+              value: ""
+              {{- end }}
+          {{- if include "almaforge.etcdTLSEnabled" . }}
+          volumeMounts:
+            - name: etcd-tls
+              mountPath: /etc/etcd/tls
+              readOnly: true
+          {{- end }}
+      {{- end }}
+      containers:
+        - name: almad
+          image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          {{- $hasTls := or .Values.tls.secretName (and .Values.tls.cert .Values.tls.key) (ne .Values.integrations.certManager.external.issuerName "") }}
+          {{- if and (hasKey .Values.env "ALMA_ACME_ENABLED") (eq (toString .Values.env.ALMA_ACME_ENABLED) "true") (not $hasTls) }}
+          {{- fail "built-in ACME is not supported on Kubernetes; set tls.secretName, tls.cert/tls.key, or integrations.certManager.external.issuerName" }}
+          {{- end }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: ALMA_LISTEN
+              value: "0.0.0.0:8443"
+            - name: ALMA_DIAG_LISTEN
+              value: "0.0.0.0:3000"
+            {{- if include "almaforge.metricsEnabled" . }}
+            - name: ALMA_METRICS_LISTEN
+              value: "0.0.0.0:3081"
+            {{- end }}
+            {{- if $hasTls }}
+            {{- if not (hasKey .Values.env "ALMA_ACME_ENABLED") }}
+            - name: ALMA_ACME_ENABLED
+              value: "false"
+            {{- end }}
+            {{- if not (hasKey .Values.env "ALMA_TLS_CERT") }}
+            - name: ALMA_TLS_CERT
+              value: "/etc/almaforge/tls/tls.crt"
+            {{- end }}
+            {{- if not (hasKey .Values.env "ALMA_TLS_KEY") }}
+            - name: ALMA_TLS_KEY
+              value: "/etc/almaforge/tls/tls.key"
+            {{- end }}
+            {{- if not (hasKey .Values.env "ALMA_TLS_RELOAD_INTERVAL") }}
+            - name: ALMA_TLS_RELOAD_INTERVAL
+              value: "1m"
+            {{- end }}
+            {{- end }}
+            {{- if include "almaforge.s3shimEnabled" . }}
+            {{- if not (hasKey .Values.env "AWS_ACCESS_KEY_ID") }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "almaforge.s3shimSecretName" . | quote }}
+                  key: accessKey
+            {{- end }}
+            {{- if not (hasKey .Values.env "AWS_SECRET_ACCESS_KEY") }}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "almaforge.s3shimSecretName" . | quote }}
+                  key: secretKey
+            {{- end }}
+            {{- if and (include "almaforge.s3shimEnabled" .) (include "almaforge.s3shimTLSEnabled" .) (not (hasKey .Values.env "AWS_CA_BUNDLE")) }}
+            {{- /* S3Driver has no CA field, so the AWS SDK reads the
+                   gateway's CA from the environment instead. */}}
+            - name: AWS_CA_BUNDLE
+              value: "/etc/almaforge/s3shim-tls/ca.crt"
+            {{- end }}
+            {{- end }}
+            {{- range $name, $value := .Values.env }}
+            {{- if ne $value nil }}
+            - name: {{ $name | quote }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              # almad creates the child data directory with mode 0700.
+              mountPath: {{ dir (default "/var/lib/almaforge/data" .Values.env.ALMA_DATA_DIR) | quote }}
+            - name: config
+              mountPath: {{ default "/etc/almaforge/almad.d" .Values.env.ALMA_CONFIG_DIR | quote }}
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if $hasTls }}
+            - name: tls
+              mountPath: /etc/almaforge/tls
+              readOnly: true
+            {{- end }}
+            {{- if and (include "almaforge.etcdEnabled" .) (include "almaforge.etcdTLSEnabled" .) }}
+            - name: etcd-tls
+              mountPath: /etc/almaforge/etcd-tls
+              readOnly: true
+            {{- end }}
+            {{- if and (include "almaforge.s3shimEnabled" .) (include "almaforge.s3shimTLSEnabled" .) }}
+            - name: s3shim-tls
+              mountPath: /etc/almaforge/s3shim-tls
+              readOnly: true
+            {{- end }}
+            {{- with .Values.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: {{ include "almaforge.fullname" . }}-config
+            defaultMode: 288
+        - name: tmp
+          emptyDir: {}
+        {{- if $hasTls }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.secretName | default (printf "%s-tls" (include "almaforge.fullname" .)) | quote }}
+            defaultMode: 288
+        {{- end }}
+        {{- if and (include "almaforge.etcdEnabled" .) (include "almaforge.etcdTLSEnabled" .) }}
+        - name: etcd-tls
+          secret:
+            secretName: {{ include "almaforge.etcdTLSSecretName" . | quote }}
+            defaultMode: 288
+        {{- end }}
+        {{- if and (include "almaforge.s3shimEnabled" .) (include "almaforge.s3shimTLSEnabled" .) }}
+        - name: s3shim-tls
+          secret:
+            secretName: {{ include "almaforge.s3shimTLSSecretName" . | quote }}
+            defaultMode: 288
+        {{- end }}
+        {{- with .Values.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

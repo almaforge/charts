@@ -1,0 +1,17 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if include "almaforge-agent.pdbEnabled" . }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "almaforge-agent.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "almaforge-agent.selectorLabels" . | nindent 6 }}
+{{- end }}

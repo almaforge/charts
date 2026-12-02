@@ -1,0 +1,55 @@
+{{- $targetName := include "almaforge-agent.clusterName" . -}}
+{{- $clientId := .Values.env.ALMA_CLIENT_ID -}}
+{{- if not $clientId -}}
+  {{- if and .Values.tokenSecret .Values.tokenSecret.name -}}
+    {{- $clientId = printf "Secret (%s)" .Values.tokenSecret.name -}}
+  {{- else if .Values.envFrom -}}
+    {{- $clientId = "Secret (envFrom)" -}}
+  {{- else -}}
+    {{- $clientId = include "almaforge-agent.serviceAccountName" . -}}
+  {{- end -}}
+{{- end -}}
+========================================================================
+AlmaForge In-Cluster Agent
+========================================================================
+
+Release:    {{ .Release.Name }}
+Namespace:  {{ .Release.Namespace }}
+{{- if .Values.env.ALMA_PROXY }}
+Proxy Host: {{ .Values.env.ALMA_PROXY }}
+{{- end }}
+
+Deployed Components:
+  Target Cluster:     {{ $targetName }}
+  Client ID:          {{ $clientId }}
+  Join Method:        {{ .Values.env.ALMA_JOIN_METHOD | default "static" }}
+  Replicas:           {{ .Values.replicaCount | default 2 }} (StatefulSet)
+
+------------------------------------------------------------------------
+NEXT STEPS
+------------------------------------------------------------------------
+
+STEP 1: View Registered Targets
+  Verify that the cluster has registered with the AlmaForge control plane:
+
+    alma get kube
+
+STEP 2: Access Your Cluster
+  Log in to the cluster context via AlmaForge and interact with the Kubernetes API:
+
+    alma kube login {{ $targetName }}
+    kubectl get nodes
+
+------------------------------------------------------------------------
+DOCUMENTATION & REFERENCES
+------------------------------------------------------------------------
+- Kubernetes Access Guide:   https://almaforge.com/access/kubernetes/
+- Target Resource Schemas:   https://almaforge.com/reference/configuration/
+- Helm Values Reference:     https://almaforge.com/reference/helm/#agent-chart
+
+------------------------------------------------------------------------
+NEED HELP?
+------------------------------------------------------------------------
+Got a question or need a hand? Drop us a message at support@almaforge.com
+or open a ticket at https://support.almaforge.com. We reply to every request.
+========================================================================

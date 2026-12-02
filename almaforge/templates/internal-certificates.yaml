@@ -1,0 +1,55 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- $issuerName := .Values.integrations.certManager.internal.issuerName -}}
+{{- $issuerKind := .Values.integrations.certManager.internal.issuerKind | default "Issuer" -}}
+{{- if and $issuerName (include "almaforge.etcdEnabled" .) (not .Values.integrations.etcd.tls.existingSecret) }}
+{{- $etcdName := printf "%s-etcd" (include "almaforge.fullname" .) -}}
+{{- $secretName := include "almaforge.etcdTLSSecretName" . }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secretName | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.etcdLabels" . | nindent 4 }}
+spec:
+  secretName: {{ $secretName | quote }}
+  usages:
+    - server auth
+    - client auth
+  dnsNames:
+    - {{ $etcdName | quote }}
+    - {{ printf "*.%s" $etcdName | quote }}
+    - {{ printf "*.%s.%s.svc" $etcdName .Release.Namespace | quote }}
+    - {{ printf "*.%s.%s.svc.cluster.local" $etcdName .Release.Namespace | quote }}
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
+  issuerRef:
+    name: {{ $issuerName | quote }}
+    kind: {{ $issuerKind | quote }}
+{{- end }}
+{{- if and $issuerName (include "almaforge.s3shimEnabled" .) (not .Values.integrations.s3shim.tls.existingSecret) }}
+{{- $gwName := include "almaforge.s3shimName" . -}}
+{{- $secretName := include "almaforge.s3shimTLSSecretName" . }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secretName | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.s3shimLabels" . | nindent 4 }}
+spec:
+  secretName: {{ $secretName | quote }}
+  usages:
+    - server auth
+  dnsNames:
+    - {{ $gwName | quote }}
+    - {{ printf "%s.%s.svc" $gwName .Release.Namespace | quote }}
+    - {{ printf "%s.%s.svc.cluster.local" $gwName .Release.Namespace | quote }}
+  issuerRef:
+    name: {{ $issuerName | quote }}
+    kind: {{ $issuerKind | quote }}
+{{- end }}

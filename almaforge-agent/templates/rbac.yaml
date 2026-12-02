@@ -1,0 +1,132 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if .Values.rbac.create }}
+{{- $fullname := include "almaforge-agent.fullname" . }}
+{{- $saName := include "almaforge-agent.serviceAccountName" . }}
+{{- $crName := printf "%s-%s" .Release.Namespace $fullname | trunc 63 | trimSuffix "-" }}
+
+{{/* ----------------------------------------------------------------- */}}
+{{/* Scoped ClusterRole and ClusterRoleBinding for Kubernetes Access   */}}
+{{/* ----------------------------------------------------------------- */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $crName | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["users", "groups", "serviceaccounts"]
+    verbs: ["impersonate"]
+  - apiGroups: [""]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/attach", "pods/portforward"]
+    verbs: ["create"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["selfsubjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles", "clusterrolebindings", "roles", "rolebindings"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $crName | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $crName | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName | quote }}
+    namespace: {{ .Release.Namespace | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-state-backend
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "patch"]
+    resourceNames:
+      {{- range $i := until (int .Values.replicaCount) }}
+      - {{ $fullname }}-{{ $i }}-state
+      {{- end }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-state-backend
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-state-backend
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName | quote }}
+    namespace: {{ .Release.Namespace | quote }}
+
+{{/* ----------------------------------------------------------------- */}}
+{{/* User Access Roles and Bindings (optional)                         */}}
+{{/* ----------------------------------------------------------------- */}}
+{{- range $role := .Values.rbac.roles }}
+---
+{{- $isRole := or (eq ($role.kind | default "ClusterRole") "Role") (hasKey $role "namespace") }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ if $isRole }}Role{{ else }}ClusterRole{{ end }}
+metadata:
+  name: {{ $role.name | quote }}
+  {{- if $isRole }}
+  namespace: {{ default $.Release.Namespace $role.namespace | quote }}
+  {{- end }}
+  labels:
+    {{- include "almaforge-agent.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml $role.rules | nindent 2 }}
+{{- end }}
+
+{{- range $binding := .Values.rbac.bindings }}
+---
+{{- $isRoleBinding := or (eq ($binding.roleRef.kind | default "ClusterRole") "Role") (hasKey $binding "namespace") }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ if $isRoleBinding }}RoleBinding{{ else }}ClusterRoleBinding{{ end }}
+metadata:
+  name: {{ $binding.name | quote }}
+  {{- if $isRoleBinding }}
+  namespace: {{ default $.Release.Namespace $binding.namespace | quote }}
+  {{- end }}
+  labels:
+    {{- include "almaforge-agent.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: {{ default "rbac.authorization.k8s.io" $binding.roleRef.apiGroup }}
+  kind: {{ default (ternary "Role" "ClusterRole" $isRoleBinding) $binding.roleRef.kind }}
+  name: {{ $binding.roleRef.name | quote }}
+subjects:
+  {{- range $subj := $binding.subjects }}
+  - kind: {{ $subj.kind }}
+    name: {{ $subj.name | quote }}
+    {{- if $subj.namespace }}
+    namespace: {{ $subj.namespace | quote }}
+    {{- end }}
+    {{- if or (eq $subj.kind "User") (eq $subj.kind "Group") }}
+    apiGroup: {{ default "rbac.authorization.k8s.io" $subj.apiGroup }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}

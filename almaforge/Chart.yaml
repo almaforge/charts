@@ -1,0 +1,50 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: v2
+name: almaforge
+description: AlmaForge HA control plane cluster (Auth and Proxy)
+type: application
+version: 2026.2.11
+appVersion: "2026.2.0"
+home: https://almaforge.com
+icon: https://almaforge.com/android-chrome-512x512.png
+sources:
+  - https://github.com/almaforge/charts
+keywords:
+  - almaforge
+  - access
+  - access-control
+  - privileged-access-management
+  - pam
+  - zero-trust
+  - zero-trust-access
+  - bastion-host
+  - just-in-time
+  - ssh
+  - kubernetes
+  - database
+  - rbac
+  - single-sign-on
+  - oidc
+  - identity-management
+  - session-recording
+  - audit-log
+  - self-hosted
+  - security
+maintainers:
+  - name: AlmaForge Project
+    email: hello@almaforge.com
+    url: https://almaforge.com
+annotations:
+  artifacthub.io/category: security
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://almaforge.com/docs/
+    - name: Quickstart
+      url: https://almaforge.com/quickstart/
+    - name: Helm chart reference
+      url: https://almaforge.com/reference/helm/
+    - name: Kubernetes deployment guide
+      url: https://almaforge.com/deployment/kubernetes/

@@ -1,0 +1,25 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if include "almaforge.s3shimEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "almaforge.s3shimName" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.s3shimLabels" . | nindent 4 }}
+spec:
+  # Cluster-internal only. Recordings never leave the cluster network, and
+  # the external LoadBalancer stays on TCP/443 alone.
+  type: ClusterIP
+  selector:
+    {{- include "almaforge.s3shimSelectorLabels" . | nindent 4 }}
+  ports:
+    # The Service presents the standard TLS port, so the endpoint almad is
+    # given carries no port number and does not name the implementation's
+    # own default. targetPort follows the container wherever it listens.
+    - name: s3
+      port: {{ ternary 443 80 (eq (include "almaforge.s3shimTLSEnabled" .) "true") }}
+      targetPort: s3
+{{- end }}

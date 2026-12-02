@@ -1,0 +1,214 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+# ==============================================================================
+# 1. Target Registration & Declarative Drop-ins (RFD 1008)
+# ==============================================================================
+
+# Name of this Kubernetes cluster registered in AlmaForge.
+# Defaults to the Helm release name if omitted.
+clusterName: ""
+
+# Labels applied to this Kubernetes cluster resource for RBAC role matching.
+# Example:
+# labels:
+#   env: prod
+#   region: us-west-2
+labels: {}
+
+# Resource drop-ins mounted into ALMA_CONFIG_DIR with mode 0440, keyed by filename.
+# Use this to register in-cluster targets (e.g. AppTarget, DatabaseTarget) or
+# custom access policies.
+#
+# Examples:
+#
+# configs:
+#   01-grafana.yaml: |
+#     apiVersion: almaforge.com/v1
+#     kind: AppTarget
+#     metadata:
+#       name: grafana
+#       labels:
+#         env: prod
+#     spec:
+#       uri: http://grafana.monitoring.svc.cluster.local:3000
+#
+#   02-postgres.yaml: |
+#     apiVersion: almaforge.com/v1
+#     kind: DatabaseTarget
+#     metadata:
+#       name: postgres
+#     spec:
+#       protocol: postgres
+#       uri: postgres.database.svc.cluster.local:5432
+configs: {}
+
+# ==============================================================================
+# 2. Connection, Environment & Join Credentials
+# ==============================================================================
+
+# Environment variables passed to almad (same names as almad.env).
+# Quote all values as strings. Set a key to null to unset a default.
+# ALMA_PROXY (host:port) is required unless provided via envFrom.
+# ALMA_DIAG_LISTEN (0.0.0.0:3000) and ALMA_METRICS_LISTEN (0.0.0.0:3081) are
+# managed by the chart and cannot be overridden.
+env:
+  ALMA_AUTH_SERVICE: "false"
+  ALMA_PROXY_SERVICE: "false"
+  ALMA_KUBERNETES_SERVICE: "true"
+  ALMA_APP_SERVICE: "true"
+  ALMA_DATABASE_SERVICE: "true"
+  ALMA_SSH_SERVICE: "false"
+  ALMA_MATCH_LABELS: "*=*"
+  ALMA_LOG_FORMAT: json
+  ALMA_DATA_DIR: /var/lib/almaforge/data
+
+# Existing Secrets or ConfigMaps loaded as environment variables (envFrom syntax).
+# Example:
+# envFrom:
+#   - secretRef:
+#       name: almaforge-agent-creds
+envFrom: []
+
+# Optional pre-created Secret containing agent join credentials (e.g. from ExternalSecrets,
+# HashiCorp Vault, or SealedSecrets). Injects ALMA_CLIENT_ID and ALMA_CLIENT_SECRET
+# into the agent container via secretKeyRef.
+tokenSecret:
+  name: ""
+  clientIdKey: ALMA_CLIENT_ID
+  clientSecretKey: ALMA_CLIENT_SECRET
+
+# Optional custom CA bundle for private/internal-CA Proxy TLS certificates.
+# Provide either a ConfigMap name (e.g. from trust-manager) or a Secret name.
+tls:
+  caConfigMapName: ""
+  caSecretName: ""
+  caKey: ca-bundle.pem
+
+# ==============================================================================
+# 3. Security, RBAC & Identity
+# ==============================================================================
+
+serviceAccount:
+  # Create a ServiceAccount for the agent Pod.
+  create: true
+  # Explicit ServiceAccount name. Required when create is false.
+  name: ""
+  # Annotations for the created ServiceAccount.
+  annotations: {}
+
+rbac:
+  # Create RBAC rules for Kubernetes impersonation, discovery, exec/attach, and state Secrets.
+  create: true
+  # Optional custom Kubernetes Role (namespaced) or ClusterRole resources to deploy alongside the agent.
+  roles: []
+  # Optional custom Kubernetes RoleBinding (namespaced) or ClusterRoleBinding resources
+  # to grant permissions to AlmaForge users or groups impersonated by the agent.
+  bindings: []
+
+# Pod security context (compliant with Kubernetes "restricted" PSS).
+# On OpenShift restricted-v2 SCC, set runAsUser, runAsGroup, and fsGroup to null.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+networkPolicy:
+  # Create an ingress NetworkPolicy for the agent (egress remains unrestricted).
+  enabled: true
+
+# ==============================================================================
+# 4. Global & Deployment Settings
+# ==============================================================================
+
+# Number of agent replicas (HA StatefulSet with PodDisruptionBudget when > 1).
+replicaCount: 2
+
+image:
+  # Container image repository.
+  repository: quay.io/almaforge/almaforge
+  # Image tag. Leave empty to use the chart's appVersion (pinned at release).
+  tag: ""
+  # Image pull policy (Always, IfNotPresent, Never).
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Override the chart name used in app.kubernetes.io/name labels.
+nameOverride: ""
+# Override the full resource name prefix (truncated to 53 chars).
+fullnameOverride: ""
+
+# Labels applied to all chart resources. Selector and Helm labels take precedence.
+commonLabels: {}
+# Extra labels applied only to the agent Pod.
+podLabels: {}
+# Annotations applied to the agent Pod (merged with checksum/config).
+podAnnotations: {}
+
+# ==============================================================================
+# 5. Monitoring & Integrations
+# ==============================================================================
+
+integrations:
+  prometheus:
+    # Annotate the Pod with prometheus.io/scrape so a Prometheus that
+    # discovers by annotation reads /metrics on :3081.
+    podAnnotations: false
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      labels: {}
+
+# ==============================================================================
+# 6. Probes, Resilience & Scheduling
+# ==============================================================================
+
+# Probes. Diagnostics listen on port 3000. Set a probe to null to disable it.
+startupProbe: null
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: 3000
+  initialDelaySeconds: 5
+  periodSeconds: 10
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: 3000
+  initialDelaySeconds: 10
+  periodSeconds: 30
+
+# PodDisruptionBudget (null enables automatically when replicaCount > 1).
+podDisruptionBudget:
+  enabled: null
+  minAvailable: 1
+
+priorityClassName: ""
+terminationGracePeriodSeconds: 60
+
+# CPU and memory requests/limits for the almad agent container.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+
+# Pod scheduling constraints.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+podManagementPolicy: Parallel
+
+# ==============================================================================
+# 7. Extra Volumes & Mounts
+# ==============================================================================
+
+# Extra Kubernetes volumes and mounts.
+volumes: []
+volumeMounts: []

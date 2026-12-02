@@ -1,0 +1,22 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if and (include "almaforge.s3shimEnabled" .) (not .Values.integrations.s3shim.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ printf "%s-data" (include "almaforge.s3shimName" .) | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.s3shimLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if ne .Values.integrations.s3shim.persistence.storageClass nil }}
+  storageClassName: {{ .Values.integrations.s3shim.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.integrations.s3shim.persistence.size }}
+{{- end }}

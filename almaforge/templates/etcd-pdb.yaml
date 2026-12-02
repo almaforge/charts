@@ -1,0 +1,17 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if include "almaforge.etcdPdbEnabled" . }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "almaforge.fullname" . }}-etcd
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.etcdLabels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.integrations.etcd.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "almaforge.etcdSelectorLabels" . | nindent 6 }}
+{{- end }}

@@ -1,0 +1,35 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "almaforge.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.labels" . | nindent 4 }}
+  {{- $dnsAnn := dict }}
+  {{- $host := include "almaforge.advertiseHost" . }}
+  {{- if and .Values.integrations.externalDns $host }}
+  {{- $dnsAnn = dict "external-dns.alpha.kubernetes.io/hostname" (printf "%s,*.%s" $host $host) }}
+  {{- end }}
+  {{- $annotations := merge (dict) .Values.service.annotations $dnsAnn }}
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- with .Values.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerClass }}
+  loadBalancerClass: {{ . | quote }}
+  {{- end }}
+  selector:
+    {{- include "almaforge.serverSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: tls
+      port: 443
+      targetPort: 8443
+      protocol: TCP

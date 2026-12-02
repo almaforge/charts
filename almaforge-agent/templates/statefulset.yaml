@@ -1,0 +1,207 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if and (empty .Values.env.ALMA_PROXY) (empty .Values.envFrom) -}}
+{{- fail "env.ALMA_PROXY is required (e.g. --set env.ALMA_PROXY=almaforge.example.com:443)" -}}
+{{- end -}}
+{{- if and .Values.env.ALMA_PROXY (or (contains "://" .Values.env.ALMA_PROXY) (contains "/" .Values.env.ALMA_PROXY)) -}}
+{{- fail "env.ALMA_PROXY must be a host:port without a URL scheme or path (e.g. almaforge.example.com:443)" -}}
+{{- end -}}
+{{- if and .Values.tls.caConfigMapName .Values.tls.caSecretName -}}
+{{- fail "cannot set both tls.caConfigMapName and tls.caSecretName" -}}
+{{- end -}}
+{{- if hasKey .Values.env "ALMA_LISTEN" -}}
+{{- fail "env.ALMA_LISTEN names the server's multiplex listener, which an agent does not run" -}}
+{{- end -}}
+{{- if hasKey .Values.env "ALMA_DIAG_LISTEN" -}}
+{{- fail "env.ALMA_DIAG_LISTEN is managed by the chart (pod listens on 3000)" -}}
+{{- end -}}
+{{- if hasKey .Values.env "ALMA_METRICS_LISTEN" -}}
+{{- fail "env.ALMA_METRICS_LISTEN is managed by the chart (pod listens on 3081)" -}}
+{{- end -}}
+{{- $fullname := include "almaforge-agent.fullname" . -}}
+{{- $hasCa := or .Values.tls.caConfigMapName .Values.tls.caSecretName -}}
+{{- $metricsEnabled := include "almaforge-agent.metricsEnabled" . }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $fullname | quote }}
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: {{ .Values.podManagementPolicy | default "Parallel" }}
+  selector:
+    matchLabels:
+      {{- include "almaforge-agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "almaforge-agent.podLabels" . | nindent 8 }}
+      annotations:
+        {{- $clusterName := include "almaforge-agent.clusterName" . }}
+        {{- $podAnns := dict "checksum/config" (dict "configs" .Values.configs "clusterName" $clusterName "labels" .Values.labels "prometheus" .Values.integrations.prometheus | toJson | sha256sum) }}
+        {{- if .Values.integrations.prometheus.podAnnotations }}
+        {{- $_ := set $podAnns "prometheus.io/scrape" "true" }}
+        {{- $_ := set $podAnns "prometheus.io/port" "3081" }}
+        {{- $_ := set $podAnns "prometheus.io/path" "/metrics" }}
+        {{- end }}
+        {{- merge $podAnns .Values.podAnnotations | toYaml | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "almaforge-agent.serviceAccountName" . | quote }}
+      automountServiceAccountToken: true
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: {{ .Values.podSecurityContext.runAsNonRoot }}
+        {{- if ne .Values.podSecurityContext.runAsUser nil }}
+        runAsUser: {{ .Values.podSecurityContext.runAsUser }}
+        {{- end }}
+        {{- if ne .Values.podSecurityContext.runAsGroup nil }}
+        runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
+        {{- end }}
+        {{- if ne .Values.podSecurityContext.fsGroup nil }}
+        fsGroup: {{ .Values.podSecurityContext.fsGroup }}
+        {{- end }}
+        {{- with .Values.podSecurityContext.fsGroupChangePolicy }}
+        fsGroupChangePolicy: {{ . }}
+        {{- end }}
+        {{- with .Values.podSecurityContext.seccompProfile }}
+        seccompProfile:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: almaforge
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: HOME
+              value: /tmp
+            # The image is the server's, so it carries ALMA_LISTEN for the
+            # multiplex listener. An agent runs neither the proxy nor the
+            # auth service, and almad refuses to start with it set, so the
+            # empty value clears it back to unset.
+            - name: ALMA_LISTEN
+              value: ""
+            - name: ALMA_DIAG_LISTEN
+              value: "0.0.0.0:3000"
+            {{- if and .Values.configs (not (hasKey .Values.env "ALMA_CONFIG_DIR")) }}
+            - name: ALMA_CONFIG_DIR
+              value: "/etc/almaforge/almad.d"
+            {{- end }}
+            {{- if and $hasCa (not (hasKey .Values.env "SSL_CERT_FILE")) }}
+            - name: SSL_CERT_FILE
+              value: {{ printf "/etc/ssl/almaforge/%s" .Values.tls.caKey | quote }}
+            {{- end }}
+            {{- if $metricsEnabled }}
+            - name: ALMA_METRICS_LISTEN
+              value: "0.0.0.0:3081"
+            {{- end }}
+            {{- if and .Values.tokenSecret .Values.tokenSecret.name }}
+            - name: ALMA_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tokenSecret.name | quote }}
+                  key: {{ default "ALMA_CLIENT_ID" .Values.tokenSecret.clientIdKey | quote }}
+            - name: ALMA_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tokenSecret.name | quote }}
+                  key: {{ default "ALMA_CLIENT_SECRET" .Values.tokenSecret.clientSecretKey | quote }}
+            {{- end }}
+            {{- range $k := keys .Values.env | sortAlpha }}
+            {{- $v := index $.Values.env $k }}
+            {{- if and (ne $v nil) (ne $v "") }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- if include "almaforge-agent.hasConfig" . }}
+            - name: config
+              mountPath: {{ default "/etc/almaforge/almad.d" .Values.env.ALMA_CONFIG_DIR | quote }}
+              readOnly: true
+            {{- end }}
+            - name: data
+              mountPath: {{ dir (default "/var/lib/almaforge/data" .Values.env.ALMA_DATA_DIR) | quote }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if $hasCa }}
+            - name: cluster-ca
+              mountPath: /etc/ssl/almaforge
+              readOnly: true
+            {{- end }}
+            {{- with .Values.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- if include "almaforge-agent.hasConfig" . }}
+        - name: config
+          configMap:
+            name: {{ $fullname }}-config
+            defaultMode: 288
+        {{- end }}
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.tls.caConfigMapName }}
+        - name: cluster-ca
+          configMap:
+            name: {{ .Values.tls.caConfigMapName | quote }}
+        {{- else if .Values.tls.caSecretName }}
+        - name: cluster-ca
+          secret:
+            secretName: {{ .Values.tls.caSecretName | quote }}
+            defaultMode: 288
+        {{- end }}
+        {{- with .Values.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

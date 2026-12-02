@@ -1,0 +1,89 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "almaforge.fullname" . }}-config
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.labels" . | nindent 4 }}
+data:
+  {{- if .Values.configs }}
+  {{- toYaml .Values.configs | nindent 2 }}
+  {{- end }}
+  {{- $host := include "almaforge.advertiseHost" . }}
+  {{- if and $host (not (include "almaforge.hasClusterName" .)) }}
+  {{- $hash := sha256sum (printf "%s/%s/%s" .Release.Namespace .Release.Name $host) }}
+  {{- $cid := printf "%s-%s-4%s-8%s-%s" (substr 0 8 $hash) (substr 8 12 $hash) (substr 13 16 $hash) (substr 17 20 $hash) (substr 20 32 $hash) }}
+  00-cluster-name.yaml: |
+    apiVersion: almaforge.com/v1
+    kind: ClusterName
+    metadata:
+      name: cluster-name
+    spec:
+      clusterName: {{ $host | quote }}
+      clusterID: {{ $cid | quote }}
+  {{- end }}
+  {{- if include "almaforge.etcdEnabled" . }}
+  {{- $etcdTLS := eq (include "almaforge.etcdTLSEnabled" .) "true" }}
+  {{- $etcdScheme := ternary "https" "http" $etcdTLS }}
+  01-state-storage.yaml: |
+    apiVersion: almaforge.com/v1
+    kind: StorageConfig
+    metadata:
+      name: state
+    spec:
+      etcd:
+        peers:
+          {{- $etcdName := printf "%s-etcd" (include "almaforge.fullname" .) }}
+          {{- range $i := until (int .Values.integrations.etcd.replicaCount) }}
+          - {{ $etcdScheme }}://{{ $etcdName }}-{{ $i }}.{{ $etcdName }}:2379
+          {{- end }}
+        prefix: {{ .Values.integrations.etcd.prefix | quote }}
+        {{- if $etcdTLS }}
+        tlsCAFile: /etc/almaforge/etcd-tls/ca.crt
+        tlsCertFile: /etc/almaforge/etcd-tls/tls.crt
+        tlsKeyFile: /etc/almaforge/etcd-tls/tls.key
+        {{- else }}
+        insecure: true
+        {{- end }}
+  {{- end }}
+  {{- if include "almaforge.s3shimEnabled" . }}
+  {{- $s3TLS := eq (include "almaforge.s3shimTLSEnabled" .) "true" }}
+  {{- $gwHost := printf "%s.%s.svc" (include "almaforge.s3shimName" .) .Release.Namespace }}
+  {{- $gwEndpoint := ternary $gwHost (printf "http://%s" $gwHost) $s3TLS }}
+  02-recordings-storage.yaml: |
+    apiVersion: almaforge.com/v1
+    kind: StorageConfig
+    metadata:
+      name: recordings
+    spec:
+      s3:
+        bucket: {{ .Values.integrations.s3shim.bucket | quote }}
+        region: "us-east-1"
+        path: {{ .Values.integrations.s3shim.path | quote }}
+        endpoint: {{ $gwEndpoint | quote }}
+        {{- if not $s3TLS }}
+        insecure: true
+        {{- end }}
+  # Audit events go to the same shim under the same path. The two
+  # drivers write below prefixes of their own, events/ beside records/,
+  # so one bucket holds both. Without this every replica would keep its
+  # own audit log on its own volume and none could answer for the
+  # cluster.
+  03-audit-storage.yaml: |
+    apiVersion: almaforge.com/v1
+    kind: StorageConfig
+    metadata:
+      name: audit
+    spec:
+      s3:
+        bucket: {{ .Values.integrations.s3shim.bucket | quote }}
+        region: "us-east-1"
+        path: {{ .Values.integrations.s3shim.path | quote }}
+        endpoint: {{ $gwEndpoint | quote }}
+        {{- if not $s3TLS }}
+        insecure: true
+        {{- end }}
+  {{- end }}

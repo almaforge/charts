@@ -1,0 +1,29 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if include "almaforge-agent.hasConfig" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "almaforge-agent.fullname" . }}-config
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+data:
+  {{- if include "almaforge-agent.kubeTargetEnabled" . }}
+  {{- $targetName := include "almaforge-agent.clusterName" . }}
+  00-kubernetes-target.yaml: |
+    apiVersion: almaforge.com/v1
+    kind: KubernetesTarget
+    metadata:
+      name: {{ $targetName | quote }}
+      {{- with .Values.labels }}
+      labels:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec: {}
+  {{- end }}
+  {{- with .Values.configs }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end }}

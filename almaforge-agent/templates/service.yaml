@@ -1,0 +1,39 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- $metricsEnabled := include "almaforge-agent.metricsEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "almaforge-agent.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "almaforge-agent.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: diag
+      port: 3000
+      targetPort: 3000
+{{- if $metricsEnabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "almaforge-agent.fullname" . }}-metrics
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "almaforge-agent.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 3081
+      targetPort: 3081
+      protocol: TCP
+{{- end }}

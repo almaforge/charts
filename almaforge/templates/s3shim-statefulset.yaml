@@ -1,0 +1,156 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if include "almaforge.s3shimEnabled" . }}
+{{- $gwName := include "almaforge.s3shimName" . }}
+{{- $root := "/var/lib/s3shim/buckets" }}
+{{- $versions := "/var/lib/s3shim/versions" }}
+{{- $tls := eq (include "almaforge.s3shimTLSEnabled" .) "true" }}
+{{- $probeScheme := ternary "HTTPS" "HTTP" $tls }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $gwName | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.s3shimLabels" . | nindent 4 }}
+spec:
+  serviceName: {{ $gwName | quote }}
+  # One pod, one volume. A second replica would serve the same
+  # ReadWriteOnce claim, and two gateways writing one directory tree is not
+  # a supported posix-backend layout.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "almaforge.s3shimSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "almaforge.s3shimLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.integrations.s3shim.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.integrations.s3shim.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.integrations.s3shim.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: {{ .Values.integrations.s3shim.podSecurityContext.runAsNonRoot }}
+        {{- if ne .Values.integrations.s3shim.podSecurityContext.runAsUser nil }}
+        runAsUser: {{ .Values.integrations.s3shim.podSecurityContext.runAsUser }}
+        {{- end }}
+        {{- if ne .Values.integrations.s3shim.podSecurityContext.runAsGroup nil }}
+        runAsGroup: {{ .Values.integrations.s3shim.podSecurityContext.runAsGroup }}
+        {{- end }}
+        {{- if ne .Values.integrations.s3shim.podSecurityContext.fsGroup nil }}
+        fsGroup: {{ .Values.integrations.s3shim.podSecurityContext.fsGroup }}
+        {{- end }}
+        {{- with .Values.integrations.s3shim.podSecurityContext.fsGroupChangePolicy }}
+        fsGroupChangePolicy: {{ . }}
+        {{- end }}
+        {{- with .Values.integrations.s3shim.podSecurityContext.seccompProfile }}
+        seccompProfile:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      containers:
+        - name: s3shim
+          image: {{ printf "%s:%s" .Values.integrations.s3shim.image.repository .Values.integrations.s3shim.image.tag | quote }}
+          imagePullPolicy: {{ .Values.integrations.s3shim.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The image's entrypoint is an undocumented wrapper script. Call
+          # the binary directly, as the bundled etcd does.
+          command: ['/usr/local/bin/versitygw']
+          args:
+            - --port=:7070
+            # A posix gateway serves one filesystem and has no regions. The
+            # value only has to match what the client signs with.
+            - --region=us-east-1
+            - --health=/health
+            {{- if $tls }}
+            - --cert=/etc/s3shim/tls/tls.crt
+            - --key=/etc/s3shim/tls/tls.key
+            {{- end }}
+            - posix
+            # almad calls PutBucketVersioning when it creates the bucket and
+            # reads the oldest version of a recording back, so the posix
+            # backend needs somewhere to keep superseded versions.
+            - --versioning-dir={{ $versions }}
+            - {{ $root }}
+          env:
+            - name: ROOT_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "almaforge.s3shimSecretName" . | quote }}
+                  key: accessKey
+            - name: ROOT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "almaforge.s3shimSecretName" . | quote }}
+                  key: secretKey
+          ports:
+            - name: s3
+              containerPort: 7070
+          resources:
+            {{- toYaml .Values.integrations.s3shim.resources | nindent 12 }}
+          volumeMounts:
+            # subPath makes the kubelet create each directory on the volume
+            # with the pod's fsGroup, so the gateway needs no init container
+            # and no write access to the volume root.
+            - name: data
+              mountPath: {{ $root }}
+              subPath: buckets
+            - name: data
+              mountPath: {{ $versions }}
+              subPath: versions
+            {{- if $tls }}
+            - name: s3shim-tls
+              mountPath: /etc/s3shim/tls
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+          # almad sets the bucket up as it boots and gives the endpoint a
+          # bounded retry window, so the gateway reporting ready quickly
+          # keeps a first install off that limit.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 7070
+              scheme: {{ $probeScheme }}
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 7070
+              scheme: {{ $probeScheme }}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "almaforge.s3shimClaimName" . | quote }}
+        {{- if $tls }}
+        - name: s3shim-tls
+          secret:
+            secretName: {{ include "almaforge.s3shimTLSSecretName" . | quote }}
+            defaultMode: 288
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

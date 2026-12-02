@@ -1,0 +1,383 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+# ==============================================================================
+# 1. Resource Drop-ins & Declarative Configuration (RFD 1008)
+# ==============================================================================
+
+# Resource drop-ins mounted into ALMA_CONFIG_DIR (/etc/almaforge/almad.d) with
+# mode 0440, keyed by filename. This is where you configure SSO connectors,
+# storage backends, and access resources declaratively.
+#
+# Keep secrets out of values.yaml by loading them from Kubernetes Secrets via
+# envFrom and referencing them as ${env:VAR_NAME}.
+#
+# Examples:
+#
+# configs:
+#   oidc.yaml: |
+#     apiVersion: almaforge.com/v1
+#     kind: OIDCConnector
+#     metadata:
+#       name: okta
+#     spec:
+#       display: Okta
+#       issuerURL: https://example.okta.com
+#       clientID: ${env:OIDC_CLIENT_ID}
+#       clientSecret: ${env:OIDC_CLIENT_SECRET}
+#       scope:
+#         - openid
+#         - profile
+#         - email
+#       claimsToRoles:
+#         - claim: groups
+#           value: platform-admins
+#           roles:
+#             - admin
+#             - access
+#
+#   audit.yaml: |
+#     apiVersion: almaforge.com/v1
+#     kind: StorageConfig
+#     metadata:
+#       name: audit
+#     spec:
+#       postgres:
+#         connString: ${env:AUDIT_POSTGRES_URL}
+configs: {}
+
+# ==============================================================================
+# 2. Environment Variables & Secret Ingestion
+# ==============================================================================
+
+# Existing Secrets or ConfigMaps loaded as environment variables (envFrom syntax).
+# Explicit entries in `env` take precedence over `envFrom`.
+# Example:
+# envFrom:
+#   - secretRef:
+#       name: almaforge-oidc
+envFrom: []
+
+# Environment variables passed to almad (same names as almad.env).
+# Quote all values as strings. Set a key to null to unset a default.
+# Set ALMA_ADVERTISE to the public host:port clients and agents connect to.
+# ALMA_LISTEN (0.0.0.0:8443), ALMA_DIAG_LISTEN (0.0.0.0:3000), and
+# ALMA_METRICS_LISTEN (0.0.0.0:3081) are managed by the chart and cannot be overridden.
+env:
+  ALMA_AUTH_SERVICE: "true"
+  ALMA_PROXY_SERVICE: "true"
+  ALMA_SSH_SERVICE: "false"
+  ALMA_KUBERNETES_SERVICE: "false"
+  ALMA_LOG_FORMAT: json
+  ALMA_DATA_DIR: /var/lib/almaforge/data
+  ALMA_CONFIG_DIR: /etc/almaforge/almad.d
+
+# ==============================================================================
+# 3. Networking & Traffic Routing (Service & NetworkPolicy)
+# ==============================================================================
+
+service:
+  # Kubernetes Service type (LoadBalancer, NodePort, ClusterIP).
+  # Forwards incoming TCP/443 traffic to each pod's multiplexed 8443 port.
+  type: LoadBalancer
+  # Service annotations (e.g. cloud load balancer settings).
+  # Typical presets for cloud providers:
+  #
+  # AWS EKS (AWS Load Balancer Controller - Network Load Balancer):
+  #   service.beta.kubernetes.io/aws-load-balancer-type: "external"
+  #   service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+  #   service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing" # or "internal"
+  #
+  # GCP GKE (L4 Regional Network Load Balancer):
+  #   cloud.google.com/l4-rbs: "enabled"
+  #   networking.gke.io/load-balancer-type: "Internal" # for internal VPC only
+  #
+  # Azure AKS:
+  #   service.beta.kubernetes.io/azure-load-balancer-internal: "true" # for internal VNet only
+  annotations: {}
+  # Route external traffic directly to the local node (Local) or cluster-wide (Cluster).
+  # Set to Local to preserve client source IPs when supported by your LoadBalancer.
+  externalTrafficPolicy: ""
+  # Optional LoadBalancerClass name (Kubernetes 1.24+).
+  loadBalancerClass: ""
+
+networkPolicy:
+  # Create ingress NetworkPolicy objects for server and bundled etcd pods.
+  enabled: true
+
+# ==============================================================================
+# 4. TLS & Certificates
+# ==============================================================================
+
+# TLS configuration for the public proxy.
+# Options:
+#   1. integrations.certManager.external.issuerName: render a cert-manager.io/v1 Certificate (recommended)
+#   2. tls.secretName: reference an existing TLS Secret (kubernetes.io/tls)
+#   3. tls.cert + tls.key: pass certificate and key files via --set-file tls.cert=... --set-file tls.key=...
+tls:
+  secretName: ""
+  cert: ""
+  key: ""
+
+# ==============================================================================
+# 5. Global & Deployment Settings
+# ==============================================================================
+
+# Number of AlmaForge server replicas.
+# null (default) selects 3 replicas for high availability (HA).
+replicaCount: null
+
+image:
+  # Container image repository.
+  repository: quay.io/almaforge/almaforge
+  # Image tag. Leave empty to use the chart's appVersion (pinned at release).
+  tag: ""
+  # Image pull policy (Always, IfNotPresent, Never).
+  pullPolicy: IfNotPresent
+# Optional list of Secret names for pulling from a private registry:
+# imagePullSecrets:
+#   - name: regcred
+imagePullSecrets: []
+
+# Override the chart name used in app.kubernetes.io/name labels.
+nameOverride: ""
+# Override the full resource name prefix (truncated to 53 chars).
+# Set before first install; changing it later renames the PVC and StatefulSet.
+fullnameOverride: ""
+
+# Labels applied to all chart resources. Selector and Helm labels take precedence.
+commonLabels: {}
+# Extra labels applied only to the server Pod.
+podLabels: {}
+# Annotations applied to the server Pod (merged with checksum/config).
+podAnnotations: {}
+
+# ==============================================================================
+# 6. Bundled Storage Backends & Integrations
+# ==============================================================================
+
+# Bundled dependencies and cluster operator integrations.
+integrations:
+  # cert-manager integration for certificate issuance.
+  certManager:
+    # Public web/LB certificate issuer (e.g. a Let's Encrypt ClusterIssuer).
+    external:
+      issuerName: ""
+      issuerKind: ClusterIssuer
+    # Cluster-internal service-to-service issuer in the release namespace
+    # (used for bundled etcd mTLS and s3shim TLS). Leave empty to run
+    # internal services without TLS, or bring a Secret via tls.existingSecret.
+    internal:
+      issuerName: ""
+      issuerKind: Issuer
+
+  # Built-in etcd cluster holding cluster state for an HA deployment.
+  # Set enabled to false to run your own state backend, and provide it as a
+  # StorageConfig named state under configs (or through ALMA_STATE_URI).
+  # The chart refuses to install when this is true and you also supply that
+  # backend, rather than guessing which one wins.
+  etcd:
+    enabled: true
+    replicaCount: 3
+    prefix: /almaforge/
+    image:
+      repository: registry.k8s.io/etcd
+      tag: "3.6.4-0"
+      pullPolicy: IfNotPresent
+    persistence:
+      size: 1Gi
+      storageClass: null
+    # Pre-created TLS Secret (ca.crt, tls.crt, tls.key) for bundled etcd mTLS.
+    # Leave empty to use integrations.certManager.internal, or omit both to run
+    # bundled etcd without TLS.
+    tls:
+      existingSecret: ""
+    # PodDisruptionBudget for bundled etcd (null enables automatically when replicaCount > 1).
+    podDisruptionBudget:
+      enabled: null
+      maxUnavailable: 1
+    # Pod affinity for bundled etcd. Defaults to preferred host anti-affinity when empty.
+    affinity: {}
+    # On OpenShift restricted-v2 SCC, set runAsUser, runAsGroup, and fsGroup to null.
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      fsGroupChangePolicy: OnRootMismatch
+      seccompProfile:
+        type: RuntimeDefault
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+  # Built-in object store for session recordings, backed by Versity Gateway
+  # (https://github.com/versity/versitygw, Apache-2.0). One pod serves one
+  # PersistentVolume over the S3 API, so almad writes recordings to a volume
+  # without an external bucket. HA server pods mount emptyDir for local data,
+  # where a restart would otherwise lose every recording.
+  # Set enabled to false to send recordings to your own object store, and
+  # provide it as a StorageConfig named recordings under configs (or through
+  # ALMA_RECORDINGS_URI). With neither, recordings stay in local files on each
+  # pod and an HA pod loses them when it restarts.
+  # The chart refuses to install when this is true and you also supply that
+  # backend, rather than guessing which one wins.
+  # almad reaches the gateway over TLS the chart issues, and authenticates
+  # with the S3 signature, so the gateway needs no client certificate.
+  # Encryption at rest is the StorageClass's job: the gateway stores objects
+  # as plain files on the volume.
+  s3shim:
+    enabled: true
+    image:
+      repository: docker.io/versity/versitygw
+      tag: "v1.11.0"
+      pullPolicy: IfNotPresent
+    # Bucket almad writes recordings to. The gateway serves it as a directory
+    # on the volume, and almad creates it on first use.
+    bucket: almaforge-recordings
+    # Key prefix inside the bucket.
+    path: records
+    # Volume holding the recordings. Retained on `helm uninstall` via
+    # helm.sh/resource-policy: keep.
+    persistence:
+      # Name of an existing PVC to reuse (e.g. restored from a VolumeSnapshot).
+      # When set, the chart does not create a new PVC.
+      existingClaim: ""
+      # Requested volume size (increasing later requires a StorageClass with
+      # expansion). Size it for your recording retention.
+      size: 50Gi
+      # StorageClass name. null uses the cluster default; "" disables dynamic
+      # provisioning.
+      storageClass: null
+    # Pre-created Secret with accessKey and secretKey holding the gateway's root
+    # S3 credentials. Empty generates them on first install and reuses them on
+    # upgrade. Recommended for GitOps (ArgoCD/Flux) so helm template does not
+    # regenerate the credentials.
+    existingSecret: ""
+    # Cluster-internal TLS between almad and the gateway. Requires either
+    # tls.existingSecret or integrations.certManager.internal.issuerName; when
+    # neither is set, the gateway serves plain HTTP inside the cluster.
+    tls:
+      # Pre-created TLS Secret (ca.crt, tls.crt, tls.key).
+      existingSecret: ""
+    # On OpenShift restricted-v2 SCC, set runAsUser, runAsGroup, and fsGroup to null.
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      fsGroupChangePolicy: OnRootMismatch
+      seccompProfile:
+        type: RuntimeDefault
+    # Recording uploads arrive as concurrent multipart streams, so leave the
+    # gateway room for several in flight at once.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 1Gi
+    # Pod scheduling constraints for the gateway.
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
+  # Automatic DNS record creation via ExternalDNS.
+  externalDns: false
+
+  # Prometheus metrics and scraping.
+  prometheus:
+    # Annotate the Pod with prometheus.io/scrape so a Prometheus that
+    # discovers by annotation reads /metrics on :3081.
+    podAnnotations: false
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      labels: {}
+
+# ==============================================================================
+# 7. Security & RBAC
+# ==============================================================================
+
+serviceAccount:
+  # Create a ServiceAccount for the server Pod.
+  create: true
+  # Explicit ServiceAccount name. Required when create is false.
+  name: ""
+  # Annotations for the created ServiceAccount (e.g. IAM role bindings).
+  annotations: {}
+
+rbac:
+  # Create a Role/RoleBinding for the server identity Secret (<pod>-state)
+  # and a ClusterRoleBinding (system:auth-delegator) for in-cluster agent joins.
+  create: true
+
+# Pod security context (compliant with Kubernetes "restricted" PSS).
+# On OpenShift restricted-v2 SCC, set runAsUser, runAsGroup, and fsGroup to null.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# ==============================================================================
+# 8. Pod Scheduling, Probes & Resilience
+# ==============================================================================
+
+# CPU and memory requests/limits for the almad container.
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+# Probes. Diagnostics listen on port 3000. Set a probe to null to disable it.
+startupProbe:
+  tcpSocket:
+    port: 8443
+  periodSeconds: 2
+  failureThreshold: 150
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: 3000
+  periodSeconds: 5
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: 3000
+  periodSeconds: 30
+
+# PodDisruptionBudget for HA deployments.
+# null (default) enables it automatically when replicaCount > 1.
+podDisruptionBudget:
+  enabled: null
+  maxUnavailable: 1
+
+# Optional PriorityClass name for the server Pod.
+priorityClassName: ""
+# Optional grace period (seconds) for draining connections on Pod termination.
+terminationGracePeriodSeconds: 60
+
+# Pod scheduling constraints.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+# StatefulSet podManagementPolicy ("" defaults to Parallel).
+podManagementPolicy: ""
+
+# ==============================================================================
+# 9. Extra Volumes & Mounts
+# ==============================================================================
+
+# Extra Kubernetes volumes and mounts (e.g. licenses or custom files).
+volumes: []
+volumeMounts: []

@@ -1,0 +1,82 @@
+{{- $host := include "almaforge.advertiseHost" . -}}
+{{- $fullname := include "almaforge.fullname" . -}}
+{{- $svc := lookup "v1" "Service" .Release.Namespace $fullname -}}
+{{- $lb := "" -}}
+{{- if and $svc $svc.status $svc.status.loadBalancer $svc.status.loadBalancer.ingress -}}
+  {{- $ingress := index $svc.status.loadBalancer.ingress 0 -}}
+  {{- $lb = default $ingress.hostname $ingress.ip -}}
+{{- end -}}
+========================================================================
+AlmaForge Cluster Control Plane
+========================================================================
+
+Release:    {{ .Release.Name }}
+Namespace:  {{ .Release.Namespace }}
+Web UI:     https://{{ $host }}
+Proxy Host: {{ $host }}:443
+
+Deployed Components:
+  Control Plane:      {{ include "almaforge.replicaCount" . }} replicas (StatefulSet)
+  TLS Certificate:    {{ if .Values.integrations.certManager.external.issuerName }}cert-manager (Issuer: {{ .Values.integrations.certManager.external.issuerName }}){{ else if .Values.tls.secretName }}Secret/{{ .Values.tls.secretName }}{{ else if and .Values.tls.cert .Values.tls.key }}Custom cert/key Secret{{ else }}External TLS{{ end }}
+  State Storage:      {{ if include "almaforge.etcdEnabled" . }}Bundled etcd ({{ .Values.integrations.etcd.replicaCount }}-member cluster, {{ ternary "mTLS enabled" "unencrypted HTTP" (eq (include "almaforge.etcdTLSEnabled" .) "true") }}){{ else }}External state backend{{ end }}
+  Audit Storage:      {{ if include "almaforge.hasAuditStorageConfig" . }}External audit backend{{ else }}Local files (pod log sink){{ end }}
+  Recordings Storage: {{ if include "almaforge.s3shimEnabled" . }}Bundled S3 shim ({{ .Values.integrations.s3shim.persistence.size }} volume){{ else }}External S3 storage{{ end }}
+
+------------------------------------------------------------------------
+NEXT STEPS
+------------------------------------------------------------------------
+
+STEP 1: Configure DNS
+{{- if and .Values.integrations.externalDns $host }}
+  external-dns is configured to create DNS records for:
+    {{ $host }}
+    *.{{ $host }}
+{{- else if $lb }}
+  Create DNS A/AAAA or CNAME records pointing to the LoadBalancer:
+    {{ $host }}    -> {{ $lb }}
+    *.{{ $host }}  -> {{ $lb }}
+{{- else }}
+  Retrieve the LoadBalancer external address:
+    kubectl -n {{ .Release.Namespace }} get service {{ $fullname }} -o jsonpath='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}{"\n"}'
+
+  Then point DNS records for {{ $host }} and *.{{ $host }} to that address (TCP port 443).
+{{- end }}
+
+STEP 2: Initial Admin Login & SSO Setup
+  AlmaForge uses SSO for user authentication. Create a 5-minute break-glass
+  admin link to log in and configure your identity provider:
+
+    kubectl -n {{ .Release.Namespace }} exec -it pod/{{ $fullname }}-0 -- alma login --breakglass
+
+  Open the printed URL in your browser to sign in to the Web UI, then configure
+  your OIDC or GitHub SSO connector under Settings -> Authentication Connectors.
+  Redirect URI: https://{{ $host }}/api/v1/oidc/callback
+
+STEP 3: Verify via AlmaForge CLI
+  Log in from your local workstation and verify cluster status:
+
+    alma login --proxy={{ $host }}:443
+    alma status
+
+------------------------------------------------------------------------
+CONNECT INFRASTRUCTURE
+------------------------------------------------------------------------
+Once signed in, connect your infrastructure to start managing access:
+- Kubernetes Clusters: https://almaforge.com/access/kubernetes/
+- Linux & SSH Servers: https://almaforge.com/access/servers/
+- Databases:           https://almaforge.com/access/databases/
+- Web Applications:    https://almaforge.com/access/applications/
+
+------------------------------------------------------------------------
+DOCUMENTATION & REFERENCES
+------------------------------------------------------------------------
+- Kubernetes Deployment Guide: https://almaforge.com/deployment/kubernetes/
+- OIDC SSO Configuration:      https://almaforge.com/sso/oidc/
+- Helm Values Reference:       https://almaforge.com/reference/helm/
+
+------------------------------------------------------------------------
+NEED HELP?
+------------------------------------------------------------------------
+Got a question or need a hand? Drop us a message at support@almaforge.com
+or open a ticket at https://support.almaforge.com. We reply to every request.
+========================================================================

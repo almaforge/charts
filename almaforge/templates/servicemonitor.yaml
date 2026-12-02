@@ -1,0 +1,43 @@
+# Copyright 2026 AlmaForge Project.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- if .Values.integrations.prometheus.serviceMonitor.enabled }}
+{{- $metricsName := printf "%s-metrics" (include "almaforge.fullname" .) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $metricsName | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "almaforge.serverSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 3081
+      targetPort: 3081
+      protocol: TCP
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "almaforge.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "almaforge.labels" . | nindent 4 }}
+    {{- with .Values.integrations.prometheus.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "almaforge.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.integrations.prometheus.serviceMonitor.interval | default "30s" }}
+{{- end }}
